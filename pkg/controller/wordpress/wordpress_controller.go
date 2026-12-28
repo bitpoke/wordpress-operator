@@ -131,8 +131,11 @@ func (r *ReconcileWordpress) Reconcile(ctx context.Context, request reconcile.Re
 		secretSyncer,
 		deploySyncer,
 		sync.NewServiceSyncer(wp, r.Client),
-		sync.NewIngressSyncer(wp, r.Client),
 		// sync.NewDBUpgradeJobSyncer(wp, r.Client),
+	}
+
+	if len(wp.Spec.Routes) > 0 {
+		syncers = append(syncers, sync.NewIngressSyncer(wp, r.Client))
 	}
 
 	if wp.Spec.CodeVolumeSpec != nil && wp.Spec.CodeVolumeSpec.PersistentVolumeClaim != nil {
@@ -159,6 +162,13 @@ func (r *ReconcileWordpress) Reconcile(ctx context.Context, request reconcile.Re
 	// remove old cron job if exists
 	if err = r.cleanupCronJob(ctx, wp); err != nil {
 		return reconcile.Result{}, err
+	}
+
+	// remove owned ingress when routes are empty (ingress syncing disabled)
+	if len(wp.Spec.Routes) == 0 {
+		if err = r.cleanupIngress(ctx, wp); err != nil {
+			return reconcile.Result{}, err
+		}
 	}
 
 	return reconcile.Result{}, nil
@@ -219,6 +229,25 @@ func (r *ReconcileWordpress) cleanupCronJob(ctx context.Context, wp *wordpress.W
 	}
 
 	return r.Delete(ctx, cronJob)
+}
+
+func (r *ReconcileWordpress) cleanupIngress(ctx context.Context, wp *wordpress.Wordpress) error {
+	ingKey := types.NamespacedName{
+		Name:      wp.ComponentName(wordpress.WordpressIngress),
+		Namespace: wp.Namespace,
+	}
+
+	ing := &netv1.Ingress{}
+
+	if err := r.Get(ctx, ingKey, ing); err != nil {
+		return ignoreNotFound(err)
+	}
+
+	if !isOwnedBy(ing.OwnerReferences, wp) {
+		return nil
+	}
+
+	return r.Delete(ctx, ing)
 }
 
 func isOwnedBy(refs []metav1.OwnerReference, owner *wordpress.Wordpress) bool {
